@@ -32,7 +32,9 @@ func NewServer(redisAddr string, redisPassword string, concurrency int, processo
 }
 
 func (s *Server) RegisterHandlers() {
-	s.mux.HandleFunc(queue.TypeProcessExcel, s.processor.ProcessTask)
+	// Wrap processor with logging middleware
+	middleware := NewLoggingMiddleware(s.processor)
+	s.mux.Handle(queue.TypeProcessExcel, middleware)
 }
 
 func (s *Server) Start() error {
