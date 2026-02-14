@@ -13,9 +13,12 @@ func Init(isDevelopment bool) error {
 
 	if isDevelopment {
 		config = zap.NewDevelopmentConfig()
-		config.EncoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
+		// Force JSON encoding even in development for consistency
+		config.Encoding = "json"
+		config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
 	} else {
 		config = zap.NewProductionConfig()
+		config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
 	}
 
 	Log, err = config.Build()
@@ -29,5 +32,14 @@ func Init(isDevelopment bool) error {
 func Sync() {
 	if Log != nil {
 		_ = Log.Sync()
+	}
+}
+
+// WithTaskContext returns standardized fields for task logging
+func WithTaskContext(taskID, jobID, queue string) []zap.Field {
+	return []zap.Field{
+		zap.String("task_id", taskID),
+		zap.String("job_id", jobID),
+		zap.String("queue", queue),
 	}
 }

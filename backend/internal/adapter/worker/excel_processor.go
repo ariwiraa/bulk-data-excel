@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/ariwiraa/bulk-data-excel/internal/core/domain"
 	"github.com/ariwiraa/bulk-data-excel/internal/core/ports"
@@ -73,6 +74,8 @@ func (p *ExcelProcessor) ProcessTask(ctx context.Context, task *asynq.Task) erro
 }
 
 func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.ProcessExcelTaskPayload) error {
+	start := time.Now()
+
 	reader, err := excel.NewStreamReader(payload.FilePath)
 	if err != nil {
 		return fmt.Errorf("failed to create stream reader: %w", err)
@@ -87,10 +90,12 @@ func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.Proces
 	validator := service.NewBasicValidator(payload.JobID)
 
 	var (
-		dataBatch  []*domain.ImportedData
-		errorBatch []*domain.JobError
-		rowNumber  = 2
-		totalRows  = 0
+		dataBatch    []*domain.ImportedData
+		errorBatch   []*domain.JobError
+		rowNumber    = 2
+		totalRows    = 0
+		successCount = 0
+		errorCount   = 0
 	)
 
 	for {
@@ -99,6 +104,11 @@ func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.Proces
 			break
 		}
 		if err != nil {
+			logger.Log.Error("failed to read excel row",
+				zap.String("job_id", payload.JobID.String()),
+				zap.Int("row_number", rowNumber),
+				zap.Error(err),
+			)
 			return fmt.Errorf("failed to read row %d: %w", rowNumber, err)
 		}
 
@@ -109,9 +119,16 @@ func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.Proces
 
 		dataBatch = append(dataBatch, validData...)
 		errorBatch = append(errorBatch, errors...)
+		successCount += len(validData)
+		errorCount += len(errors)
 
 		if len(dataBatch) >= BatchSize {
 			if err := p.importedDataRepo.BatchInsert(ctx, dataBatch); err != nil {
+				logger.Log.Error("failed to batch insert data",
+					zap.String("job_id", payload.JobID.String()),
+					zap.Int("batch_size", len(dataBatch)),
+					zap.Error(err),
+				)
 				return fmt.Errorf("failed to batch insert data: %w", err)
 			}
 			dataBatch = dataBatch[:0]
@@ -119,6 +136,11 @@ func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.Proces
 
 		if len(errorBatch) >= BatchSize {
 			if err := p.jobErrorRepo.SaveBatch(ctx, errorBatch); err != nil {
+				logger.Log.Error("failed to save error batch",
+					zap.String("job_id", payload.JobID.String()),
+					zap.Int("batch_size", len(errorBatch)),
+					zap.Error(err),
+				)
 				return fmt.Errorf("failed to save error batch: %w", err)
 			}
 			errorBatch = errorBatch[:0]
@@ -126,7 +148,11 @@ func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.Proces
 
 		if rowNumber%ProgressUpdateFreq == 0 {
 			if err := p.jobRepo.UpdateProgress(ctx, payload.JobID, rowNumber-1); err != nil {
-				logger.Log.Warn("Failed to update progress", zap.Error(err))
+				logger.Log.Warn("Failed to update progress",
+					zap.String("job_id", payload.JobID.String()),
+					zap.Int("processed_rows", rowNumber-1),
+					zap.Error(err),
+				)
 			}
 		}
 
@@ -149,6 +175,15 @@ func (p *ExcelProcessor) processFile(ctx context.Context, payload *domain.Proces
 	if err := p.jobRepo.UpdateProgress(ctx, payload.JobID, totalRows); err != nil {
 		logger.Log.Warn("Failed to update final progress", zap.Error(err))
 	}
+
+	// Log processing completion with metrics
+	logger.Log.Info("excel_processing_complete",
+		zap.String("job_id", payload.JobID.String()),
+		zap.Int("total_rows", totalRows),
+		zap.Int("success_count", successCount),
+		zap.Int("error_count", errorCount),
+		zap.Duration("processing_time", time.Since(start)),
+	)
 
 	return nil
 }
